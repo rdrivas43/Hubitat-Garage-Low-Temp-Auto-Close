@@ -1,7 +1,7 @@
 /**
  *  Garage Low-Temp Auto-Close
  *
- *  Version: 2.0.1  (2026-12-27)
+ *  Version: 2.1.0  (2027-01-01)
  *
  *  Purpose:
  *    Closes any open garage door after it has stayed open for a set number of
@@ -20,7 +20,12 @@
  *      are cancelled when the override turns on or the garage warms up.  Once
  *      a countdown is running, "warms up" means 1 degree above the threshold,
  *      so a reading hovering at the threshold does not keep resetting it.
- *    - An optional warning (notification and/or switch) is given before closing.
+ *    - A warning (notification and/or switch) is given before closing.  New
+ *      installs start with 10 seconds.
+ *    - If the temperature sensor goes silent, its last reading can't be trusted,
+ *      so auto-close pauses and a notification is sent if a door is open.
+ *    - With a motion sensor chosen, a door is not closed until there has been no
+ *      motion for a few minutes.
  *    - Close commands are sent one door at a time, a few seconds apart, so the
  *      Tailwind controllers are not flooded (this caused 408 timeouts).
  *    - After the doors have had time to close, the app verifies them.  Doors
@@ -28,7 +33,8 @@
  *      someone is NOT retried; it gets a fresh countdown instead.
  *    - If a door still is not closed, a failure notification is sent and the app
  *      leaves that door alone until it reports closed, the override switch is
- *      turned on, the app settings are saved, or the hub restarts.
+ *      turned on, the app settings are saved, or the hub restarts.  A reminder
+ *      is sent every hour (adjustable) while it stays open in the cold.
  *
  *  Install:
  *    Developer Tools > Apps Code > New App, paste, Save.
@@ -44,6 +50,13 @@
  *    working in the garage.
  *
  *  Version history:
+ *    2.1.0  2027-01-01  Auto-close pauses when the temperature sensor is silent,
+ *                       instead of acting on an old reading.  Reminders while a
+ *                       door that failed to close stays open.  Optional motion
+ *                       sensors delay closing.  New installs warn for 10 seconds
+ *                       before closing and start with debug logging off.
+ *                       Settings page points out a missing warning or
+ *                       notification device.
  *    2.0.1  2026-12-27  Namespace changed from 43C to rdrcode.  Added importUrl.
  *                       No change to how doors are monitored or closed.
  *    2.0.0  2026-12-21  Separate countdown per door.  Reopened doors are not
@@ -57,8 +70,8 @@
  *  the Version line at the top, and this history.
  */
 
-String appVersion() { return "2.0.1" }
-String appVersionDate() { return "2026-12-27" }
+String appVersion() { return "2.1.0" }
+String appVersionDate() { return "2027-01-01" }
 
 definition(
     name: "Garage Low-Temp Auto-Close",
@@ -82,6 +95,7 @@ def mainPage() {
         section("Devices") {
             input "doors", "capability.garageDoorControl", title: "Garage doors to monitor and close", multiple: true, required: true
             input "tempSensor", "capability.temperatureMeasurement", title: "Garage temperature sensor (averaged sensor recommended, e.g. Garage-Temp)", multiple: false, required: true
+            input "pauseHours", "number", title: "Pause auto-close if the temperature sensor has been silent for this many hours (0 = never pause)", defaultValue: 6, range: "0..168", required: false
         }
         section("Settings") {
             input "threshold", "decimal", title: "Close doors when temperature is below (°F)", defaultValue: 57, required: true
@@ -92,16 +106,29 @@ def mainPage() {
             input "verifySeconds", "number", title: "Seconds to wait before checking that doors closed", defaultValue: 90, range: "30..600", required: true
             input "retryEnable", "bool", title: "Retry once if a door is still open", defaultValue: true
         }
-        section("Warning before closing (optional)") {
-            input "warnSeconds", "number", title: "Seconds of warning before a door closes (0 = no warning)", defaultValue: 0, range: "0..600", required: false
+        section("Motion (optional)") {
+            input "motionSensors", "capability.motionSensor", title: "Don't close while these sensors see motion", multiple: true, required: false, submitOnChange: true
+            if (motionSensors) {
+                input "motionMinutes", "number", title: "Minutes without motion before a door may close", defaultValue: 5, range: "1..120", required: false
+            }
+        }
+        section("Warning before closing") {
+            if (setting(warnSeconds, 10) < 5) {
+                paragraph "<span style='color:#e0483a'><b>Check:</b> there is little or no warning before a door closes. Use at least 5 seconds, unless your door controller gives its own light and sound warning.</span>"
+            }
+            input "warnSeconds", "number", title: "Seconds of warning before a door closes (0 = no warning)", defaultValue: 10, range: "0..600", required: false, submitOnChange: true
             input "warnSwitch", "capability.switch", title: "Light or siren switch to turn on during the warning and while doors close", multiple: false, required: false
         }
         section("Optional") {
+            if (!notifyDevices) {
+                paragraph "<span style='color:#e0483a'><b>Check:</b> no notification device is chosen, so you won't be told if a door fails to close.</span>"
+            }
             input "overrideSwitch", "capability.switch", title: "Override switch (when ON, auto-close is disabled)", multiple: false, required: false
-            input "notifyDevices", "capability.notification", title: "Send notification to", multiple: true, required: false
+            input "notifyDevices", "capability.notification", title: "Send notification to", multiple: true, required: false, submitOnChange: true
             input "notifyOnClose", "bool", title: "Also notify when doors are being closed (failures are always notified)", defaultValue: true
+            input "remindMinutes", "number", title: "Remind every this many minutes while a door that failed to close is still open in the cold (0 = off)", defaultValue: 60, range: "0..1440", required: false
             input "staleHours", "number", title: "Notify if the temperature sensor has been silent for this many hours (0 = off)", defaultValue: 24, range: "0..168", required: false
-            input "logEnable", "bool", title: "Enable debug logging (turns off automatically after 30 minutes)", defaultValue: true
+            input "logEnable", "bool", title: "Enable debug logging (turns off automatically after 30 minutes)", defaultValue: false
         }
         section("Name") {
             label title: "App name", required: false
@@ -139,6 +166,9 @@ def initialize() {
     if (overrideSwitch) {
         subscribe(overrideSwitch, "switch", eventHandler)
     }
+    if (motionSensors) {
+        subscribe(motionSensors, "motion", eventHandler)
+    }
     subscribe(location, "systemStart", hubRestarted)
 
     runEvery1Hour("hourlyCheck")
@@ -157,7 +187,7 @@ def initialize() {
  */
 def hubRestarted(evt) {
     log.info "Hub restarted.  Resetting countdowns."
-    ["closeIfStillNeeded", "warnBeforeClose", "closeNext", "verifyClosed"].each { unschedule(it) }
+    ["closeIfStillNeeded", "warnBeforeClose", "closeNext", "verifyClosed", "remindFailed"].each { unschedule(it) }
     resetState()
     runIn(60, "evaluate")
 }
@@ -174,6 +204,7 @@ private void resetState() {
     state.targetIds = []
     state.attempt = 0
     state.sensorAlerted = false
+    state.pauseAlerted = false
 }
 
 // ---------------------------------------------------------------------------
@@ -194,6 +225,9 @@ def eventHandler(evt) {
             // person opened it, so it must not be treated as a failed close.
             state.targetIds = ((state.targetIds ?: []) as List).findAll { it != id }
         }
+    }
+    if (evt.name == "motion" && evt.value == "active") {
+        state.warnedAt = [:]    // Closing is put off, so warn again before it happens.
     }
     evaluate()
 }
@@ -254,6 +288,7 @@ private void updateCountdowns() {
         state.warnedAt = [:]
         return
     }
+    checkPause()
     if (!isCold()) {
         state.openSince = [:]
         state.warnedAt = [:]
@@ -415,7 +450,30 @@ def verifyClosed() {
     log.warn "Auto-close FAILED.  Not closed: ${detail}.  Leaving alone until closed or override is toggled."
     notifyAll("Garage door failed to close: ${detail}.  Garage is ${temperatureText()}.  Auto-close will not try again until the door has been closed" +
         (overrideSwitch ? " or the override is toggled." : "."))
+    scheduleReminder()
     finishSequence()
+}
+
+private void scheduleReminder() {
+    Integer minutes = setting(remindMinutes, 60)
+    if (minutes > 0) {
+        runIn(minutes * 60, "remindFailed")
+    }
+}
+
+/** Repeats the failure notification until the door closes or the override is used. */
+def remindFailed() {
+    List open = ((state.blocked ?: []) as List).collect { findDoor(it) }.findAll { it && it.currentValue("door") != "closed" }
+    if (!open || overridden()) {
+        return
+    }
+    // A silent sensor can't show that the garage warmed up, so keep reminding.
+    if (isCold() || sensorSilentFor(setting(pauseHours, 6))) {
+        String detail = open.collect { "${it.displayName} (${it.currentValue('door')})" }.join(", ")
+        log.warn "Reminder: still not closed: ${detail}."
+        notifyAll("Reminder: garage door still not closed: ${detail}.  Garage is ${temperatureText()}.")
+    }
+    scheduleReminder()
 }
 
 private void clearSequence() {
@@ -451,9 +509,8 @@ private void checkSensor() {
     if (hours <= 0) {
         return
     }
-    def last = tempSensor.getLastActivity()
     Boolean noValue = tempSensor.currentValue("temperature") == null
-    Boolean silent = last ? (now() - last.getTime() > hours * 3600000L) : false
+    Boolean silent = sensorSilentFor(hours)
 
     if (noValue || silent) {
         if (!state.sensorAlerted) {
@@ -464,6 +521,30 @@ private void checkSensor() {
         }
     } else {
         state.sensorAlerted = false
+    }
+}
+
+/** True when the sensor has sent nothing for this many hours (0 = never silent). */
+private Boolean sensorSilentFor(Integer hours) {
+    if (hours <= 0) {
+        return false
+    }
+    def last = tempSensor.getLastActivity() ?: tempSensor.currentState("temperature")?.date
+    return last ? (now() - last.getTime() > hours * 3600000L) : false
+}
+
+/** Says once that auto-close is paused, when a silent sensor leaves an open door unattended. */
+private void checkPause() {
+    Integer hours = setting(pauseHours, 6)
+    if (!sensorSilentFor(hours)) {
+        state.pauseAlerted = false
+        return
+    }
+    List open = doors.findAll { it.currentValue("door") == "open" }
+    if (open && !state.pauseAlerted) {
+        state.pauseAlerted = true
+        log.warn "${tempSensor.displayName} has been silent for over ${hours} hours.  Auto-close is paused."
+        notifyAll("Garage auto-close is paused: ${tempSensor.displayName} has not reported in over ${hours} hours.  Open now: ${open*.displayName.join(', ')}.")
     }
 }
 
@@ -485,6 +566,10 @@ private Boolean isCold() {
         logDebug "Temperature unavailable.  Treating garage as not cold."
         return false
     }
+    if (sensorSilentFor(setting(pauseHours, 6))) {
+        logDebug "Temperature reading is too old.  Treating garage as not cold."
+        return false
+    }
     BigDecimal limit = (threshold != null ? threshold : 57) as BigDecimal
     if (state.openSince) {
         limit = limit + 1
@@ -498,12 +583,31 @@ private Integer setting(value, Integer fallback) {
 }
 
 private Long warnMs() {
-    return setting(warnSeconds, 0) * 1000L
+    return setting(warnSeconds, 10) * 1000L
 }
 
-/** When the door's open time is up, ignoring any warning. */
+/** When the door's open time is up and there is no recent motion, ignoring any warning. */
 private Long delayEnds(String id) {
-    return (state.openSince[id] as Long) + setting(delayMinutes, 10) * 60000L
+    return Math.max((state.openSince[id] as Long) + setting(delayMinutes, 10) * 60000L, motionClearsAt())
+}
+
+/** When the garage counts as empty.  A sensor stuck on "active" for 4 hours is ignored. */
+private Long motionClearsAt() {
+    Long quiet = setting(motionMinutes, 5) * 60000L
+    Long latest = 0L
+    motionSensors?.each { sensor ->
+        def current = sensor.currentState("motion")
+        if (current?.date) {
+            Long changed = current.date.getTime()
+            Boolean active = current.value == "active"
+            if (active && now() - changed < 4 * 3600000L) {
+                latest = Math.max(latest, now() + quiet)
+            } else if (!active) {
+                latest = Math.max(latest, changed + quiet)
+            }
+        }
+    }
+    return latest
 }
 
 private Long warnTime(String id) {

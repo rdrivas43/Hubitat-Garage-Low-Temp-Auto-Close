@@ -1,0 +1,22 @@
+{
+  "packageName": "Garage Low-Temp Auto-Close",
+  "author": "RDR",
+  "version": "2.1.0",
+  "minimumHEVersion": "2.3.0",
+  "dateReleased": "2027-01-01",
+  "documentationLink": "https://github.com/rdrivas43/Hubitat-Garage-Low-Temp-Auto-Close#readme",
+  "communityLink": "https://github.com/rdrivas43/Hubitat-Garage-Low-Temp-Auto-Close/issues",
+  "releaseNotes": "2.1.0 - Pauses when the temperature sensor is silent, reminds you while a door that failed to close is open, optional motion sensors, warning on by default for new installs.",
+  "apps": [
+    {
+      "id": "cdd8fa7e-044e-4552-9a79-0b368c9a3266",
+      "name": "Garage Low-Temp Auto-Close",
+      "namespace": "rdrcode",
+      "location": "https://raw.githubusercontent.com/rdrivas43/Hubitat-Garage-Low-Temp-Auto-Close/main/Garage_Low_Temp_Auto_Close.groovy",
+      "required": true,
+      "oauth": false,
+      "primary": true
+    }
+  ],
+  "drivers": []
+}
